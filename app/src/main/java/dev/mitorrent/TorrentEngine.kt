@@ -62,7 +62,7 @@ object TorrentEngine {
     fun pause(hash: String) { handle(hash)?.pause(); paused += hash }
     fun resume(hash: String) { handle(hash)?.resume(); paused -= hash }
     fun remove(hash: String, deleteFiles: Boolean) {
-        handle(hash)?.let { sm.remove(it, if (deleteFiles) SessionHandle.DELETE_FILES else SessionHandle.Options.empty()) }
+        handle(hash)?.let { if (deleteFiles) sm.remove(it, SessionHandle.DELETE_FILES) else sm.remove(it) }
         paused -= hash
     }
     fun setDownLimit(bytesPerSec: Int) { sm.downloadRateLimit(bytesPerSec) }

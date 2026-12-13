@@ -7,12 +7,17 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,10 +31,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 // Colores sacados del logo
@@ -61,6 +71,8 @@ private fun AppTitle() = Row(verticalAlignment = Alignment.CenterVertically) {
 
 class MainActivity : ComponentActivity() {
     private var access by mutableStateOf(false)
+    private var saveFolder by mutableStateOf(File("/"))
+    private val prefs by lazy { getSharedPreferences("mitorrent", MODE_PRIVATE) }
 
     private fun hasAccess(): Boolean =
         if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
@@ -81,7 +93,34 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Se revisa al volver de la pantalla de permisos
         access = hasAccess()
-        TorrentEngine.saveDir = (if (access) publicDownloads() else appDownloads()).also { it.mkdirs() }
+        applySaveDir()
+    }
+
+    /** Carpeta elegida por el usuario (si hay permiso), Descargas, o la carpeta privada de la app. */
+    private fun applySaveDir() {
+        val custom = prefs.getString("save_dir", null)
+        val dir = when {
+            !access -> appDownloads()
+            custom != null -> File(custom)
+            else -> publicDownloads()
+        }
+        dir.mkdirs()
+        TorrentEngine.saveDir = dir
+        saveFolder = dir
+    }
+
+    /** Convierte el resultado del selector de carpetas (SAF) en una ruta real. */
+    private fun treeToPath(uri: Uri): String? = try {
+        val id = DocumentsContract.getTreeDocumentId(uri)          // p.ej. "primary:Download/Pelis"
+        val vol = id.substringBefore(':')
+        val rel = id.substringAfter(':', "")
+        val base = if (vol == "primary") Environment.getExternalStorageDirectory().path else "/storage/$vol"
+        if (rel.isEmpty()) base else "$base/$rel"
+    } catch (e: Exception) { null }
+
+    private fun openLink(url: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        catch (e: Exception) { Toast.makeText(this, "No hay app para abrir este enlace", Toast.LENGTH_SHORT).show() }
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); handleIntent(i) }
@@ -105,10 +144,35 @@ class MainActivity : ComponentActivity() {
         var tab by remember { mutableIntStateOf(0) }
         var askedAccess by remember { mutableStateOf(false) }
         var confirmDelete by remember { mutableStateOf<TorrentItem?>(null) }
+        var query by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        val results = remember { mutableStateListOf<Lookup>() }
+        val scope = rememberCoroutineScope()
+        val doSearch: () -> Unit = {
+            val q = query.trim()
+            if (q.isNotEmpty() && !busy) {
+                busy = true
+                scope.launch {
+                    val r = withContext(Dispatchers.IO) { CodeResolver.resolve(q) }
+                    results.add(0, r); busy = false; query = ""
+                }
+            }
+        }
         val version = remember { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" }
 
         val notif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
         val writePerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { access = hasAccess() }
+        val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val path = uri?.let { treeToPath(it) }
+            if (uri != null && path == null) Toast.makeText(this, "No pude usar esa carpeta", Toast.LENGTH_SHORT).show()
+            if (path != null) {
+                prefs.edit().putString("save_dir", path).apply()
+                askedAccess = false            // si falta el permiso, se vuelve a pedir
+                applySaveDir()
+                if (access && !File(path).canWrite())
+                    Toast.makeText(this, "Esa carpeta no es escribible", Toast.LENGTH_LONG).show()
+            }
+        }
         val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             uri?.let { u -> contentResolver.openInputStream(u)?.use { s ->
                 val f = File(cacheDir, "pick.torrent"); f.outputStream().use { s.copyTo(it) }
@@ -133,23 +197,31 @@ class MainActivity : ComponentActivity() {
                                 Text("Mitorrent", fontWeight = FontWeight.Bold)
                                 Text("Versión $version", style = MaterialTheme.typography.bodySmall)
                             } }, onClick = { menuOpen = false })
-                            DropdownMenuItem(text = {
-                                Text(if (access) "Guardando en: Descargas" else "Guardando en: carpeta de la app",
-                                    style = MaterialTheme.typography.bodySmall)
-                            }, onClick = { menuOpen = false; askedAccess = false })
+                            DropdownMenuItem(text = { Column {
+                                Text("Carpeta de descarga")
+                                Text(saveFolder.path, style = MaterialTheme.typography.bodySmall)
+                            } }, onClick = { menuOpen = false; pickFolder.launch(null) })
+                            if (prefs.getString("save_dir", null) != null) {
+                                DropdownMenuItem(text = { Text("Restablecer a Descargas") }, onClick = {
+                                    menuOpen = false; prefs.edit().remove("save_dir").apply(); applySaveDir()
+                                })
+                            }
                         }
                     }
                 }
             ) },
-            floatingActionButton = { FloatingActionButton(onClick = { showAdd = true }, containerColor = GreenMid, contentColor = Color.White) { Text("+") } }
+            floatingActionButton = { if (tab != 2) FloatingActionButton(onClick = { showAdd = true }, containerColor = GreenMid, contentColor = Color.White) { Text("+") } }
         ) { pad ->
             Column(Modifier.padding(pad)) {
                 TabRow(selectedTabIndex = tab) {
-                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Descargas (${active.size})") })
-                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Completados (${done.size})") })
+                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Descargas (${active.size})", maxLines = 1) })
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Completados (${done.size})", maxLines = 1) })
+                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Buscar", maxLines = 1) })
                 }
                 val list = if (tab == 0) active else done
-                if (list.isEmpty()) {
+                if (tab == 2) {
+                    SearchTab(query, { query = it }, busy, results, doSearch)
+                } else if (list.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(if (tab == 0) "No hay descargas en curso" else "Aún no hay descargas completadas")
                     }
@@ -192,6 +264,52 @@ class MainActivity : ComponentActivity() {
         }
         err?.let { AlertDialog(onDismissRequest = { TorrentEngine.clearError() },
             confirmButton = { TextButton({ TorrentEngine.clearError() }) { Text("OK") } }, text = { Text(it) }) }
+    }
+
+    @Composable
+    private fun SearchTab(query: String, onQuery: (String) -> Unit, busy: Boolean,
+                          results: List<Lookup>, onSearch: () -> Unit) {
+        Column(Modifier.fillMaxSize().padding(12.dp)) {
+            OutlinedTextField(
+                value = query, onValueChange = onQuery, singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Código o dirección web") },
+                placeholder = { Text("Ej. 3451222 o https://...") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                trailingIcon = { TextButton(onClick = onSearch, enabled = !busy) { Text(if (busy) "…" else "Buscar") } }
+            )
+            Text("Los códigos numéricos se consultan en el acortador de AFTVnews (el de Downloader). " +
+                "Aquí solo se muestra el enlace: no se descarga ni se instala nada.",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
+            if (results.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Aún no has buscado nada") }
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(results) { r -> ResultCard(r) }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ResultCard(r: Lookup) = Card(Modifier.fillMaxWidth()) {
+        when (r) {
+            is Lookup.Ok -> Column(Modifier.clickable { openLink(r.url) }.padding(12.dp)) {
+                Text(if (r.isCode) "Código ${r.input}" else "Dirección web", style = MaterialTheme.typography.labelMedium)
+                Text(r.url, color = GreenMid, textDecoration = TextDecoration.Underline)
+                Text("Toca para abrir en el navegador", style = MaterialTheme.typography.bodySmall)
+            }
+            is Lookup.Fail -> Column(Modifier.padding(12.dp)) {
+                Text(r.input, style = MaterialTheme.typography.labelMedium)
+                Text(r.reason, color = MaterialTheme.colorScheme.error)
+                r.helpUrl?.let { u ->
+                    Text("Ver la ficha del código en el navegador", color = GreenMid,
+                        textDecoration = TextDecoration.Underline,
+                        modifier = Modifier.clickable { openLink(u) }.padding(top = 6.dp))
+                }
+            }
+        }
     }
 
     @Composable

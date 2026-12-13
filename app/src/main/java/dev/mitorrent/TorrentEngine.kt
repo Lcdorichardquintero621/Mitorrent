@@ -28,6 +28,8 @@ object TorrentEngine {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
 
+    /** Si es true: se limita la subida a ~0 y al llegar al 100% el torrent se pausa (deja de compartir). */
+    @Volatile var noShare: Boolean = true
     @Volatile var saveDir: File = File("/")
     private lateinit var tmpDir: File
 
@@ -40,7 +42,10 @@ object TorrentEngine {
                 if (a is StateUpdateAlert) {
                     for (s in a.status()) {
                         val h = s.infoHash().toHex()
-                        val isPaused = h in paused
+                        var isPaused = h in paused
+                        if (noShare && !isPaused && s.progress() >= 0.9999f) {
+                            handle(h)?.pause(); paused += h; isPaused = true   // terminó: no seguir compartiendo
+                        }
                         byHash[h] = TorrentItem(
                             h, s.name(), s.progress(),
                             if (isPaused) 0 else s.downloadRate(), if (isPaused) 0 else s.uploadRate(),
@@ -109,6 +114,11 @@ object TorrentEngine {
     fun remove(hash: String, deleteFiles: Boolean) {
         handle(hash)?.let { if (deleteFiles) sm.remove(it, SessionHandle.DELETE_FILES) else sm.remove(it) }
         synchronized(lock) { byHash.remove(hash); paused.remove(hash); publish() }
+    }
+
+    fun setNoShare(v: Boolean) {
+        noShare = v
+        sm.uploadRateLimit(if (v) 1 else 0)   // 1 B/s ≈ nada; 0 = sin límite
     }
 
     fun setDownLimit(bytesPerSec: Int) { sm.downloadRateLimit(bytesPerSec) }

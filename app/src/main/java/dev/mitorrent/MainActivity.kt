@@ -72,6 +72,7 @@ private fun AppTitle() = Row(verticalAlignment = Alignment.CenterVertically) {
 class MainActivity : ComponentActivity() {
     private var access by mutableStateOf(false)
     private var saveFolder by mutableStateOf(File("/"))
+    private var noShare by mutableStateOf(true)
     private val prefs by lazy { getSharedPreferences("mitorrent", MODE_PRIVATE) }
 
     private fun hasAccess(): Boolean =
@@ -84,6 +85,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         TorrentEngine.start(appDownloads(), cacheDir)
+        noShare = prefs.getBoolean("no_share", true)      // por defecto: solo descargar
+        TorrentEngine.setNoShare(noShare)
         startForegroundService(Intent(this, TorrentService::class.java))
         handleIntent(intent)
         setContent { MitorrentTheme { Screen() } }
@@ -117,6 +120,12 @@ class MainActivity : ComponentActivity() {
         val base = if (vol == "primary") Environment.getExternalStorageDirectory().path else "/storage/$vol"
         if (rel.isEmpty()) base else "$base/$rel"
     } catch (e: Exception) { null }
+
+    private fun toggleNoShare() {
+        noShare = !noShare
+        prefs.edit().putBoolean("no_share", noShare).apply()
+        TorrentEngine.setNoShare(noShare)
+    }
 
     private fun openLink(url: String) {
         try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -201,6 +210,16 @@ class MainActivity : ComponentActivity() {
                                 Text("Carpeta de descarga")
                                 Text(saveFolder.path, style = MaterialTheme.typography.bodySmall)
                             } }, onClick = { menuOpen = false; pickFolder.launch(null) })
+                            DropdownMenuItem(text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("No compartir (solo descargar)")
+                                        Text(if (noShare) "Activado: no se sube a otros" else "Desactivado: compartes al terminar",
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Switch(checked = noShare, onCheckedChange = null)
+                                }
+                            }, onClick = { toggleNoShare() })
                             if (prefs.getString("save_dir", null) != null) {
                                 DropdownMenuItem(text = { Text("Restablecer a Descargas") }, onClick = {
                                     menuOpen = false; prefs.edit().remove("save_dir").apply(); applySaveDir()
@@ -319,6 +338,7 @@ class MainActivity : ComponentActivity() {
             LinearProgressIndicator(progress = { t.progress }, color = GreenMid, trackColor = Color(0xFFD5F5E6),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
             val status = when {
+                t.completed && t.paused -> "Completado · sin compartir"
                 t.paused -> "Pausado"
                 t.completed -> "Completado · compartiendo"
                 else -> t.state
@@ -326,8 +346,10 @@ class MainActivity : ComponentActivity() {
             Text("${(t.progress * 100).toInt()}% · ↓${t.down / 1024} KB/s ↑${t.up / 1024} KB/s · ${t.peers} peers · $status",
                 style = MaterialTheme.typography.bodySmall)
             Row {
-                TextButton({ if (t.paused) TorrentEngine.resume(t.hash) else TorrentEngine.pause(t.hash) }) {
-                    Text(if (t.paused) "Reanudar" else "Pausar")
+                if (!(t.completed && noShare)) {
+                    TextButton({ if (t.paused) TorrentEngine.resume(t.hash) else TorrentEngine.pause(t.hash) }) {
+                        Text(if (t.paused) "Reanudar" else "Pausar")
+                    }
                 }
                 TextButton({ TorrentEngine.remove(t.hash, false) }) { Text("Quitar") }
                 TextButton(onDelete) { Text("Quitar + borrar") }

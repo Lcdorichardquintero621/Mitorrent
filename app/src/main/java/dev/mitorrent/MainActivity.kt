@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(b)
         TorrentEngine.start(appDownloads(), cacheDir)
         noShare = prefs.getBoolean("no_share", true)      // por defecto: solo descargar
-        TorrentEngine.setNoShare(noShare)
+        TorrentEngine.applyNoShare(noShare)
         startForegroundService(Intent(this, TorrentService::class.java))
         handleIntent(intent)
         setContent { MitorrentTheme { Screen() } }
@@ -124,7 +124,7 @@ class MainActivity : ComponentActivity() {
     private fun toggleNoShare() {
         noShare = !noShare
         prefs.edit().putBoolean("no_share", noShare).apply()
-        TorrentEngine.setNoShare(noShare)
+        TorrentEngine.applyNoShare(noShare)
     }
 
     private fun openLink(url: String) {
@@ -214,7 +214,7 @@ class MainActivity : ComponentActivity() {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text("No compartir (solo descargar)")
-                                        Text(if (noShare) "Activado: no se sube a otros" else "Desactivado: compartes al terminar",
+                                        Text(if (noShare) "Activado: subida limitada a 1 B/s" else "Desactivado: subida sin límite",
                                             style = MaterialTheme.typography.bodySmall)
                                     }
                                     Switch(checked = noShare, onCheckedChange = null)
@@ -338,18 +338,15 @@ class MainActivity : ComponentActivity() {
             LinearProgressIndicator(progress = { t.progress }, color = GreenMid, trackColor = Color(0xFFD5F5E6),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
             val status = when {
-                t.completed && t.paused -> "Completado · sin compartir"
                 t.paused -> "Pausado"
-                t.completed -> "Completado · compartiendo"
+                t.completed -> if (noShare) "Completado · subida limitada (1 B/s)" else "Completado · compartiendo"
                 else -> t.state
             }
             Text("${(t.progress * 100).toInt()}% · ↓${t.down / 1024} KB/s ↑${t.up / 1024} KB/s · ${t.peers} peers · $status",
                 style = MaterialTheme.typography.bodySmall)
             Row {
-                if (!(t.completed && noShare)) {
-                    TextButton({ if (t.paused) TorrentEngine.resume(t.hash) else TorrentEngine.pause(t.hash) }) {
-                        Text(if (t.paused) "Reanudar" else "Pausar")
-                    }
+                TextButton({ if (t.paused) TorrentEngine.resume(t.hash) else TorrentEngine.pause(t.hash) }) {
+                    Text(if (t.paused) "Reanudar" else "Pausar")
                 }
                 TextButton({ TorrentEngine.remove(t.hash, false) }) { Text("Quitar") }
                 TextButton(onDelete) { Text("Quitar + borrar") }

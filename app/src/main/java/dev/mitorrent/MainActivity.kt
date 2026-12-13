@@ -298,6 +298,7 @@ class MainActivity : ComponentActivity() {
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                 trailingIcon = { TextButton(onClick = onSearch, enabled = !busy) { Text(if (busy) "…" else "Buscar") } }
             )
+            if (busy) LinearProgressIndicator(color = GreenMid, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             Text("Los códigos numéricos se consultan en el acortador de AFTVnews (el de Downloader). " +
                 "Aquí solo se muestra el enlace: no se descarga ni se instala nada.",
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
